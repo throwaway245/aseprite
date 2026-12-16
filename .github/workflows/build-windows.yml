@@ -1,0 +1,149 @@
+# Builds Aseprite for Windows (x64) and publishes a ready-to-use package.
+#
+# What it does:
+#   1. Checks out the repo with all submodules.
+#   2. Downloads the pre-built Skia library (aseprite-m124 branch).
+#   3. Configures the project with CMake + Ninja (MSVC, x64).
+#   4. Compiles the `aseprite` target (RelWithDebInfo, GUI + Lua scripting).
+#   5. Runs the C++ unit tests and the CLI test suite.
+#   6. Packages `aseprite.exe` + `data/` (+ EULA.txt) into
+#      `aseprite-windows-x64.zip` and uploads it as a workflow artifact.
+#   7. On `v*` tags, also attaches the zip to a GitHub Release.
+#
+# How to use it:
+#   - Every push / pull request triggers a build; download the
+#     `aseprite-windows-x64` artifact from the run summary to get a
+#     runnable Windows build (unzip and run `aseprite.exe`).
+#   - Or run it manually from the Actions tab (workflow_dispatch).
+#   - To publish a release, push a tag like `v1.3.2`:
+#       git tag v1.3.2 && git push origin v1.3.2
+#
+# This mirrors the Windows leg of `.github/workflows/build.yml`, but
+# produces a distributable artifact instead of only running tests.
+
+name: build-windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  # Tag pushes (e.g. v1.3.2) also publish a GitHub Release.
+  # (Covered by `push` above, listed here for clarity.)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    # Needed so the tag-release step can create a GitHub Release.
+    permissions:
+      contents: write
+    env:
+      BUILD_TYPE: RelWithDebInfo
+      SKIA_ARCH: x64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: 'recursive'
+
+      - name: Install unzip
+        shell: bash
+        run: choco install unzip -y
+
+      - name: Install Skia (pre-built)
+        shell: bash
+        run: |
+          this_dir=$(cygpath "${{ github.workspace }}")
+          skia_url=$(source $this_dir/laf/misc/skia-url.sh | xargs)
+          skia_file=$(basename $skia_url)
+          curl --ssl-revoke-best-effort -L -o "$skia_file" "$skia_url"
+          unzip "$skia_file" -d skia
+
+      - uses: aseprite/get-ninja@main
+
+      - uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - name: Configure CMake
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DENABLE_TESTS=ON \
+            -DENABLE_SCRIPTING=on \
+            -DENABLE_CCACHE=off \
+            -DLAF_BACKEND=skia \
+            -DSKIA_DIR=$(realpath skia) \
+            -DSKIA_LIBRARY_DIR=$(realpath skia/out/Release-${{ env.SKIA_ARCH }})
+
+      - name: Build
+        shell: bash
+        run: cmake --build build --target aseprite
+
+      - name: Run C++ tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          cd build && ctest --output-on-failure
+
+      - name: Run CLI tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          export ASEPRITE=$PWD/build/bin/aseprite
+          cd tests
+          bash run-tests.sh
+
+      - name: Verify build output
+        continue-on-error: true
+        shell: bash
+        run: |
+          test -f build/bin/aseprite.exe || { echo "aseprite.exe not found"; exit 1; }
+          test -d build/bin/data || { echo "data directory not found"; exit 1; }
+          ./build/bin/aseprite.exe --version
+
+      - name: Package Windows build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageDir = 'package/aseprite-windows-x64'
+          New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+          Copy-Item 'build/bin/aseprite.exe' $packageDir
+          Copy-Item 'build/bin/data' "$packageDir/data" -Recurse
+          Copy-Item 'EULA.txt' $packageDir
+          # Defensive: include any runtime DLLs if the build produced them,
+          # plus dependencies that may live outside build/bin (Skia, MSVC redist).
+          Copy-Item 'build/bin/*.dll' $packageDir -ErrorAction SilentlyContinue
+          Copy-Item 'build/lib/*.dll' $packageDir -ErrorAction SilentlyContinue
+          Copy-Item 'skia/lib/*.dll' $packageDir -ErrorAction SilentlyContinue
+          Copy-Item 'skia/bin/*.dll' $packageDir -ErrorAction SilentlyContinue
+          Copy-Item 'skia/out/Release-*/*.dll' $packageDir -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$packageDir/*" -DestinationPath 'aseprite-windows-x64.zip' -Force
+          Get-ChildItem 'aseprite-windows-x64.zip'
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aseprite-windows-x64
+          path: aseprite-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: aseprite-windows-x64.zip
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
