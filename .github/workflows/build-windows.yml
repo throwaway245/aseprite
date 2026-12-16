@@ -59,9 +59,12 @@ jobs:
         shell: bash
         run: choco install unzip -y
 
-      - name: Install OpenSSL (for libcrypto/libssl DLLs)
+      - name: Install OpenSSL (direct .msi for libcrypto/libssl DLLs)
         shell: bash
-        run: choco install openssl -y
+        run: |
+          curl -L -o openssl.msi "https://slproweb.com/download/Win64OpenSSL-3_3_1.msi"
+          msiexec /i openssl.msi /quiet /norestart /passive
+          echo "OpenSSL installed; DLLs should now be in C:\\Program Files\\OpenSSL-Win64\\bin"
 
       - name: Install Skia (pre-built)
         shell: bash
