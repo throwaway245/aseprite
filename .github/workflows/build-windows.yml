@@ -132,6 +132,7 @@ jobs:
           # Also include OpenSSL DLLs installed by choco (common paths)
           Get-ChildItem -Path 'C:\Program Files\OpenSSL-Win64\bin' -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination $packageDir -Force
           Get-ChildItem -Path 'C:\Program Files (x86)\OpenSSL-Win64\bin' -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination $packageDir -Force
+          Get-ChildItem -Path 'C:\ProgramData\chocolatey\lib\openssl' -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination $packageDir -Force
           Compress-Archive -Path "$packageDir/*" -DestinationPath 'aseprite-windows-x64.zip' -Force
           Get-ChildItem 'aseprite-windows-x64.zip'
 
